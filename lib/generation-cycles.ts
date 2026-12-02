@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { usesMongo, centralDatabase } from "./mongo";
-import { readStore, updateStore } from "./store";
+import { readStore, updateStore, hydrateJobImages } from "./store";
 import { newJob } from "./engine";
 import { articleBrief } from "./editorial";
 import { addDays, localDate, nextCycleInstant } from "./cycle-time";
-import { completeDraft } from "./generation-runner";
+import { completeDraft, finalizeSavedDraft, hasCompleteSavedDraft } from "./generation-runner";
 import { generationProvider, type GenerationProvider } from "./providers";
 import { sendTelegramReport } from "./telegram";
 import type {GenerationJob, KeywordCluster, ProjectProfile, StoreData} from "./types";
@@ -68,23 +68,38 @@ export async function runGenerationCycles(dependencies:{now?:Date;providerFor?:(
   return {generated,failed};
 }
 
-export async function recoverStaleGenerations(now=new Date()){
-  const cutoff=new Date(now.getTime()-30*60_000).toISOString();
+export async function recoverStaleGenerations(now=new Date(), report: typeof sendTelegramReport = sendTelegramReport){
+  // Each image checkpoint refreshes updatedAt. Individual provider calls are capped at two minutes.
+  const cutoff=new Date(now.getTime()-10*60_000).toISOString();
+  const filter = (job: GenerationJob) => job.outcome === "generating" && !job.generationQueued && !job.telegramQueued && job.updatedAt < cutoff;
   let ids:string[];
   if(usesMongo()) {
     const db=await centralDatabase();
-    ids=(await db.collection("jobs").find({outcome:"generating",updatedAt:{$lt:cutoff}},{projection:{id:1}}).toArray()).map(job=>String(job.id));
-  } else ids=(await readStore()).jobs.filter(job=>job.outcome==="generating"&&job.updatedAt<cutoff).map(job=>job.id);
+    ids=(await db.collection("jobs").find({outcome:"generating",generationQueued:{$ne:true},telegramQueued:{$ne:true},updatedAt:{$lt:cutoff}},{projection:{id:1}}).toArray()).map(job=>String(job.id));
+  } else ids=(await readStore({hydrateImages:false})).jobs.filter(filter).map(job=>job.id);
   if(!ids.length)return 0;
-  return updateStore(data=>{
-    let recovered=0;
+  const recovered = await updateStore(async data=>{
+    const ready: Array<{job: GenerationJob; project: ProjectProfile}> = [];
+    let count=0;
     for(const job of data.jobs){
-      if(!ids.includes(job.id)||job.outcome!=="generating"||job.updatedAt>=cutoff)continue;
-      job.outcome="failed";job.error="Generation stopped before completion. Retry to resume the saved stages.";job.updatedAt=now.toISOString();
-      const cycle=data.projects.find(project=>project.id===job.projectId)?.generationCycle;
-      if(cycle?.lastJobId===job.id)cycle.lastError=job.error;
-      recovered++;
+      if(!ids.includes(job.id)||!filter(job))continue;
+      const project=data.projects.find(project=>project.id===job.projectId);
+      if(project && hasCompleteSavedDraft(job)) {
+        await finalizeSavedDraft(job,project);
+        ready.push({job:structuredClone(job),project:structuredClone(project)});
+      } else {
+        job.outcome="failed";job.error="Generation stopped before completion. Retry to resume the saved stages.";job.updatedAt=now.toISOString();
+      }
+      const cycle=project?.generationCycle;
+      if(cycle?.lastJobId===job.id)cycle.lastError=job.outcome==="failed"?job.error:undefined;
+      count++;
     }
-    return recovered;
-  });
+    return {count,ready};
+  },{hydrateImages:false});
+  for(const {job,project} of recovered.ready) {
+    try {await hydrateJobImages(job);job.telegram=await report(project,job);}
+    catch {job.telegram={status:"failed",detail:"The recovered draft is ready. Request a fresh review from the dashboard."};}
+    await updateStore(data=>{const saved=data.jobs.find(item=>item.id===job.id);if(saved && saved.reviewNonce===job.reviewNonce)saved.telegram=job.telegram;},{hydrateImages:false});
+  }
+  return recovered.count;
 }

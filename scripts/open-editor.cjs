@@ -5,8 +5,9 @@ const { loadEnvConfig } = require("@next/env");
 if (process.platform !== "darwin") throw new Error("This local launcher uses the macOS browser opener.");
 loadEnvConfig(process.cwd(), true);
 
-const port = "3250";
-const origin = "http://127.0.0.1:" + port;
+const port = process.env.BLOG_EDITOR_PORT || "3250";
+if (!/^\d{2,5}$/.test(port) || Number(port)<1024 || Number(port)>65535) throw new Error("Choose a local editor port between 1024 and 65535.");
+const origin = "http://localhost:" + port;
 const openCode = randomBytes(32).toString("base64url");
 const configuredUrl = process.env.APP_URL || "";
 const usePublicUrl = /^https:\/\//.test(configuredUrl) && !/localhost|127\.0\.0\.1/.test(configuredUrl);
@@ -15,6 +16,7 @@ const editorEnv = {
     APP_URL: usePublicUrl ? configuredUrl : origin,
     BLOG_LOCAL_ORIGIN: origin,
     BLOG_LOCAL_OPEN_CODE: openCode,
+    BLOG_LOCAL_AUTO_LOGIN: "true",
     BLOG_LOCAL_SESSION_SECRET: randomBytes(32).toString("base64url"),
     PREVIEW_SIGNING_SECRET: process.env.PREVIEW_SIGNING_SECRET || randomBytes(32).toString("base64url"),
 };

@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {mkdtemp, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import path from "node:path";
+
+test("Telegram commands select a project, reserve once, generate in the worker and keep publication unapproved", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "telegram-drafts-"));
+  process.env.BLOG_DATA_DIR = directory; process.env.BLOG_STORAGE = "file";
+  process.env.OPENAI_API_KEY = "test-only";
+  process.env.TELEGRAM_CHAT_ID = "123";
+  delete process.env.TELEGRAM_APPROVER_USER_IDS;
+  const {configureProject} = await import("../lib/projects");
+  const {readStore, updateStore} = await import("../lib/store");
+  const {processTelegramDraftCommand, queueTelegramDraft, runDraftQueue} = await import("../lib/telegram-drafts");
+  const {authorizedTelegramUser, processTelegramUpdate} = await import("../lib/telegram-actions");
+  const {LocalGenerationProvider} = await import("../lib/providers");
+  const project = configureProject({name: "BeatMarketplace", brand: "Beat", siteUrl: "https://example.com", telegramEnabled: true});
+  project.siteIntelligence = {enabled: false, refreshDays: 1, maxPages: 10};
+  const message = (text: string, update_id = 1) => ({update_id, message: {message_id: update_id, from: {id: 123}, chat: {id: 123, type: "private"}, text}});
+  const calls: Array<{method: string; body: Record<string, unknown>}> = [];
+  const call = async (method: string, body: object) => {calls.push({method, body: body as Record<string, unknown>});};
+  try {
+    await updateStore(data => {data.projects.push(project);});
+    assert.equal(authorizedTelegramUser(message("/blog")), true);
+    assert.equal(authorizedTelegramUser({...message("/blog"), message: {...message("/blog").message, from: {id: 456}}}), false);
+    assert.deepEqual(await processTelegramUpdate({...message("/blog"), message: {...message("/blog").message, from: {id: 456}}}), {handled: false});
+    await processTelegramDraftCommand(message("/blog"), call);
+    assert.match(JSON.stringify(calls), /draft:/);
+    await processTelegramDraftCommand({update_id: 2, callback_query: {id: "choose", from: {id: 123}, message: {message_id: 1, chat: {id: 123, type: "private"}}, data: `draft:${project.id}`}}, call);
+    await processTelegramDraftCommand(message("راهنمای انتخاب بیت", 3), call);
+    const queued = await readStore();
+    assert.equal(queued.jobs.length, 1); assert.equal(queued.jobs[0].telegramQueued, true);
+    assert.equal(queued.jobs[0].topic, "راهنمای انتخاب بیت");
+    assert.equal(queued.jobs[0].useOpenAI, true);
+    assert.equal(queued.meta?.telegramDraftSessions?.["123:123"], undefined);
+    assert.equal(queueTelegramDraft(queued, project.id, "ignored replay", 3).id, queued.jobs[0].id);
+    assert.throws(() => queueTelegramDraft(queued, project.id, "another", 4), /صف/);
+    let reports = 0;
+    await Promise.all([runDraftQueue({providerFor: () => new LocalGenerationProvider(), report: async () => {reports++; return {status: "sent"};}}), runDraftQueue({providerFor: () => new LocalGenerationProvider(), report: async () => {reports++; return {status: "sent"};}})]);
+    const done = (await readStore()).jobs[0];
+    assert.equal(reports, 1); assert.equal(done.outcome, "review_required");
+    assert.equal(done.publication.status, "unapproved"); assert.equal(done.images.length, 3);
+    await processTelegramDraftCommand(message("/blog BeatMarketplace | رپ فارسی", 5), call);
+    assert.equal((await readStore()).jobs.length, 2);
+    await runDraftQueue({providerFor: () => ({name: "broken", generateContent: async () => {throw new Error("provider error");}, generateImage: new LocalGenerationProvider().generateImage}), notify: async () => {}});
+    await runDraftQueue({providerFor: () => {throw new Error("must not retry paid calls");}});
+    assert.equal((await readStore()).jobs[1].outcome, "failed");
+    const empty = {projects: [project], jobs: []};
+    assert.throws(() => queueTelegramDraft(empty, project.id, "خودکار", 99), /موضوعی/);
+    project.siteIntelligence.enabled = true;
+    const auto = queueTelegramDraft(empty, project.id, "خودکار", 99);
+    assert.equal(auto.automaticTopic, true); assert.equal(auto.telegramQueued, true);
+    assert.equal(auto.publication.status, "unapproved");
+  } finally {await rm(directory, {recursive: true, force: true});}
+});

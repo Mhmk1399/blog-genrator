@@ -8,7 +8,7 @@ async function main(){
  const {generationProvider}=await import("../lib/providers");
  const {sendTelegramReport}=await import("../lib/telegram");
  const {previewUrl}=await import("../lib/decisions");
- const snapshot=await readStore(),project=snapshot.projects.find(project=>project.connection?.uriEnv==="CHEETAH_NOVA_MONGODB_URI");
+ const snapshot=await readStore(),project=snapshot.projects.find(project=>project.name==="CheetahNova");
  if(!project)throw new Error("CheetahNova is not connected");
  const candidate=snapshot.jobs.find(job=>job.projectId===project.id && !job.publication.externalId && job.publication.status!=="approved" && job.outcome!=="generating");
  if(!candidate)throw new Error("No unlocked article is available for this upgrade");

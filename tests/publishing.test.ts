@@ -15,9 +15,8 @@ import { createPreviewToken, verifyPreviewToken } from "../lib/preview-token";
 process.env.ENABLE_PUBLICATION_RUNNER = "true";
 process.env.PROJECT_CONNECTION_SECRET = "test-connection-secret-that-is-long-enough";
 process.env.PREVIEW_SIGNING_SECRET = "test-preview-secret";
-process.env.TEST_DESTINATION_URI = "mongodb://localhost:27017/test_destination";
 function owner(): ProjectProfile {
-  return configureProject({name: "Test Site", brand: "Test", siteUrl: "https://example.com", uriEnv: "TEST_DESTINATION_URI", publisher: {adapter: "successvan-mongodb", enabled: true, destination: "Test destination"}, publicationTimezone: "UTC"});
+  return configureProject({name: "Test Site", brand: "Test", siteUrl: "https://example.com", databaseUri: "mongodb://localhost:27017/test_destination", publisher: {adapter: "successvan-mongodb", enabled: true, destination: "Test destination"}, publicationTimezone: "UTC"});
 }
 async function approved() {
   const project = owner(), job = newJob(project, "A useful article", "2030-01-02");

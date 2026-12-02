@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type {S3Client,S3ClientConfig} from "@aws-sdk/client-s3";
+import type {Db} from "mongodb";
+import {configureProject} from "../lib/projects";
+import {newJob} from "../lib/engine";
+import {projectObjectStorage,uploadObjectMedia} from "../lib/object-storage";
+test("Liara-compatible private uploads use the configured endpoint and permanent owner-gated site URLs",async()=>{
+ process.env.PROJECT_CONNECTION_SECRET="object-storage-test-encryption-secret";
+ const project=configureProject({name:"Music",brand:"Music",siteUrl:"http://localhost:3000",mediaStorage:"s3",storage:{bucket:"bucket-test",region:"us-east-1",endpoint:"https://storage.example.test",accessKeyId:"test-key",secretAccessKey:"test-secret",keyPrefix:"beatmarket",mode:"proxy",forcePathStyle:true}});
+ const job=newJob(project,"Music article","");
+ job.images=[{id:"image-1",mimeType:"image/webp",encoding:"base64",data:Buffer.from("test-image").toString("base64"),filename:"cover.webp",alt:"A studio",caption:"A working music studio",role:"cover",prompt:"Studio"}];
+ const records:Array<Record<string,unknown>>=[],commands:Array<Record<string,unknown>>=[];
+ const db={collection(name:string){assert.equal(name,"blog_media");return {async updateOne(_query:unknown,operation:{$setOnInsert:Record<string,unknown>}){records.push(operation.$setOnInsert);}};}} as unknown as Db;
+ let configured:S3ClientConfig|undefined,destroyed=false;
+ const media=await uploadObjectMedia(project,job,db,options=>{configured=options;return {async send(command:{input:Record<string,unknown>}){commands.push(command.input);return {};},destroy(){destroyed=true;}} as unknown as S3Client;});
+ assert.equal(configured?.endpoint,"https://storage.example.test");assert.equal(configured?.forcePathStyle,true);assert.equal(configured?.requestChecksumCalculation,"WHEN_REQUIRED");
+ assert.equal(commands.length,1);assert.equal(commands[0].Bucket,"bucket-test");assert.match(String(commands[0].Key),/^beatmarket\/blog-images\/generator\//);assert.equal(commands[0].CacheControl,"private, max-age=300");
+ assert.equal(records[0].storageDriver,"s3");assert.equal(records[0].bytes,undefined);assert.equal(records[0].generatorJobId,job.id);
+ assert.match(media.featuredImage,/^http:\/\/localhost:3000\/api\/blog\/media\/[a-f0-9]{24}$/);assert.equal(media.mediaLibrary[0].caption,"A working music studio");assert.doesNotMatch(JSON.stringify(media),/test-secret|amazonaws\.com/);assert.equal(destroyed,true);
+});
+test("public S3 settings are stored per project and custom endpoints require a public URL",()=>{
+ process.env.PROJECT_CONNECTION_SECRET="object-storage-test-encryption-secret";
+ const body={bucket:"legacy-bucket",region:"eu-west-2",accessKeyId:"key",secretAccessKey:"secret",mode:"public",keyPrefix:""};
+ const project=configureProject({name:"Legacy",brand:"Legacy",siteUrl:"https://example.com",storage:body});
+ assert.equal(projectObjectStorage(project).mode,"public");
+ assert.throws(()=>configureProject({storage:{endpoint:"https://storage.example.test"}},project),/public media URL/);
+ const changed=configureProject({storage:{endpoint:"https://storage.example.test",publicBase:"https://assets.example.com"}},project);
+ assert.equal(projectObjectStorage(changed).publicBase,"https://assets.example.com");
+});

@@ -2,6 +2,7 @@ import { configureEditorial } from "./editorial";
 import { configureCycle } from "./cycle-time";
 import { randomUUID } from "node:crypto";
 import { encryptConnection } from "./connections";
+import {savedProjectStorage,validateStorage,encryptStorage} from "./storage-settings";
 import { assertSupportedModels } from "./models";
 import type { ProjectProfile } from "./types";
 function text(value: unknown, fallback: string, limit: number) {
@@ -55,7 +56,8 @@ export function configureProject(body: Record<string, unknown>, existing?: Proje
     if (/mongodb|:\/\//i.test(project.publisher.destination)) throw new Error("Destination is a label, not a connection address");
   }
   const connection = {...project.connection};
-  for (const field of ["databaseName", "collectionName", "uriEnv", "storageEnvPrefix"] as const) {
+  if(body.uriEnv||body.storageEnvPrefix)throw new Error("Enter database and bucket settings directly in the dashboard");
+  for (const field of ["databaseName", "collectionName"] as const) {
     if (body[field] !== undefined) connection[field] = text(body[field], connection[field] || "", 100);
   }
   if (body.mediaStorage !== undefined) {
@@ -64,13 +66,15 @@ export function configureProject(body: Record<string, unknown>, existing?: Proje
   }
   if (connection.databaseName && !/^[\p{L}\p{N}_-]{1,63}$/u.test(connection.databaseName)) throw new Error("Use a database name with letters, numbers, underscores or hyphens");
   if (connection.collectionName && !/^[a-zA-Z][a-zA-Z0-9_-]{0,80}$/.test(connection.collectionName)) throw new Error("Invalid blog collection name");
-  for (const field of ["uriEnv", "storageEnvPrefix"] as const) if (connection[field] && !/^[A-Z][A-Z0-9_]{0,80}$/.test(connection[field]!)) throw new Error("Environment references must be uppercase variable names");
   if (body.databaseUri) {
     const uri = text(body.databaseUri, "", 4000);
     if (!/^mongodb(?:\+srv)?:\/\//.test(uri)) throw new Error("Use a MongoDB connection address");
     connection.uriEncrypted = encryptConnection(uri);
     delete connection.uriEnv;
-  } else if (body.uriEnv) delete connection.uriEncrypted;
+  }
+  if(body.storage!==undefined){const settings=validateStorage(body.storage,savedProjectStorage(project));connection.storageEncrypted=encryptStorage(settings);}
+  if(body.localResearchAllowed!==undefined){if(typeof body.localResearchAllowed!=="boolean")throw new Error("Local research must be on or off");connection.localResearchAllowed=body.localResearchAllowed;}
+  delete connection.uriEnv;delete connection.storageEnvPrefix;
   project.connection = connection;
   if (body.editorial !== undefined) {
     const previous=project.editorial;

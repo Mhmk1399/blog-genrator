@@ -7,12 +7,14 @@ export interface GenerationCycle {enabled:boolean; postsPerWeek:1|2; weekdays:nu
 export interface ArticleEditorial {primaryKeyword:string; secondaryKeywords:string[]; pillarIds:string[]; targetWordCountMin:number; targetWordCountMax:number; imageCount:number}
 export interface KeywordMetric {keyword:string; count:number; density:number}
 export interface KeywordReport {wordCount:number; primary:KeywordMetric & {inTitle:boolean; inIntroduction:boolean; inHeadings:boolean}; secondary:KeywordMetric[]; internalLinks:Array<{url:string; anchor:string; pillarId?:string}>; missingPillars:string[]; warnings:string[]}
-export interface StudioProject extends Omit<ProjectProfile, "publisher"|"editorial"|"generationCycle"> {
+export interface StudioProject extends Omit<ProjectProfile, "publisher"|"editorial"|"generationCycle"|"connection"|"storage"> {
   editorial?:EditorialSettings;
   generationCycle?:GenerationCycle;
   publisher: { adapter: string; enabled: boolean; destination: string };
   connectionConfigured?: boolean;
-  connection?: { databaseName?: string; collectionName?: string; uriEnv?: string; storageEnvPrefix?: string; mediaStorage?: "s3" | "mongodb" };
+  connection?: { databaseName?: string; collectionName?: string; mediaStorage?: "s3" | "mongodb"; localResearchAllowed?: boolean };
+  storageConfigured?: boolean;
+  storage?: {endpoint?:string;bucket:string;region:string;keyPrefix:string;forcePathStyle:boolean;mode:"proxy"|"public";publicBase?:string;accessKeyConfigured:boolean;secretKeyConfigured:boolean};
 }
 export interface StudioArticle extends Omit<GenerationJob, "publication" | "outcome" | "blog" | "editorial" | "keywordReport"> {
   editorial?:ArticleEditorial;

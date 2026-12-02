@@ -26,7 +26,7 @@ export async function articleInventory(project:ProjectProfile,excludeJobId?:stri
     jobs=await db.collection<GenerationJob>("jobs").find({projectId:project.id,id:{$ne:excludeJobId||""}},{projection:{id:1,topic:1,seo:1,editorial:1,publication:1,outcome:1}}).limit(1001).toArray();
   }else jobs=(await readStore()).jobs.filter(job=>job.projectId===project.id&&job.id!==excludeJobId);
   const articles:ExistingArticle[]=jobs.filter(job=>job.outcome!=="failed"||job.seo?.title).map(job=>({id:job.id,title:job.seo?.title||job.topic,url:job.publication.publicUrl||"urn:studio:"+job.id,summary:job.seo?.description||"",keyword:job.editorial?.primaryKeyword||"",status:job.publication.runStatus||job.outcome,source:"studio"}));
-  if(project.connection?.uriEnv||project.connection?.uriEncrypted){
+  if(project.connection?.uriEncrypted){
     const db=await destinationDatabase(project);
     const records=await db.collection(project.connection.collectionName||"blogs").find({status:{$in:["published","scheduled","draft","in_review","approved"]}},{projection:{slug:1,status:1,"content.topic":1,"content.summary":1,"seo.seoTitle":1,"seo.seoDescription":1,"seo.focusKeyword":1,generatorJobId:1}}).limit(1001).toArray();
     for(const row of records){
@@ -70,7 +70,7 @@ export async function refreshSiteKnowledge(project:ProjectProfile,provider:Gener
     const state=current.siteIntelligence;
     if(state?.refreshingUntil&&Date.parse(state.refreshingUntil)>Date.now())throw new Error("Site analysis is already running for this project");
     current.siteIntelligence={enabled:state?.enabled??true,refreshDays,maxPages:state?.maxPages||40,lastAttemptAt:new Date().toISOString(),scanId,refreshingUntil:new Date(Date.now()+15*60_000).toISOString()};
-  });
+  },{hydrateImages:false});
   try{
     const crawl=options.crawlResult||await crawlSite(project,options.fetcher);
     const articles=await articleInventory(project,undefined,crawl);
@@ -82,9 +82,9 @@ export async function refreshSiteKnowledge(project:ProjectProfile,provider:Gener
       if(!current||current.siteUrl!==project.siteUrl||current.siteIntelligence?.scanId!==scanId)throw new Error("Project changed while its site was being analyzed");
       current.siteKnowledge=knowledge;current.editorial=mergeSiteEditorial(current,knowledge);delete current.siteIntelligence.lastError;delete current.siteIntelligence.refreshingUntil;delete current.siteIntelligence.scanId;current.updatedAt=new Date().toISOString();
       return structuredClone(current);
-    });
+    },{hydrateImages:false});
   }catch(error){
-    await updateStore(data=>{const state=data.projects.find(item=>item.id===project.id)?.siteIntelligence;if(state?.scanId===scanId){state.lastError=error instanceof Error?error.message:"Site analysis failed";delete state.refreshingUntil;delete state.scanId;}});
+    await updateStore(data=>{const state=data.projects.find(item=>item.id===project.id)?.siteIntelligence;if(state?.scanId===scanId){state.lastError=error instanceof Error?error.message:"Site analysis failed";delete state.refreshingUntil;delete state.scanId;}},{hydrateImages:false});
     throw error;
   }
 }
@@ -107,7 +107,7 @@ export async function prepareSiteArticle(job:GenerationJob,project:ProjectProfil
     // Direct callers already hold the archive lease and use their supplied draft object.
     if(!saved)throw new Error("Draft reservation is missing");
     saved.topic=chosen.topic;saved.sitePlan=chosen;
-  });
+  },{hydrateImages:false});
   job.topic=chosen.topic;job.sitePlan=chosen;job.siteSnapshotAt=project.siteKnowledge!.scannedAt;
   const {summary,audience,tone}=project.siteKnowledge!.analysis;job.siteContext={summary,audience,tone};
   job.contentSources=project.siteKnowledge!.pages.filter(page=>chosen.sourceUrls.includes(page.url)||chosen.sourceUrls.includes(page.canonical)).slice(0,8);

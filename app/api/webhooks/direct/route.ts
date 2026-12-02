@@ -1,13 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authorizeDirectCaller, bearerToken } from "@/lib/caller-auth";
+import { authorizeStoredDirectCaller, bearerToken } from "@/lib/caller-auth";
 import { createPersistentDirectDrafts } from "@/lib/direct-generation";
 import { createPreviewToken } from "@/lib/preview-token";
 
 export async function POST(req: NextRequest) {
-  const caller = authorizeDirectCaller(
+  const caller = await authorizeStoredDirectCaller(
     req.headers.get("x-blog-caller") || "",
     bearerToken(req.headers.get("authorization")),
-    process.env.BLOG_GENERATOR_CALLERS_JSON,
   );
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {

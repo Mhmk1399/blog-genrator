@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { ObjectId, type Db } from "mongodb";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {uploadObjectMedia} from "./object-storage";
+import {savedProjectStorage} from "./storage-settings";
 import { destinationDatabase, projectUri } from "./connections";
 import { buildBlogDocument } from "./blog-document";
 import { publicationFingerprint } from "./publisher";
 import type { GenerationJob, ProjectProfile, BlogDocument } from "./types";
 export function destinationFingerprint(project: ProjectProfile) {
-  return createHash("sha256").update(JSON.stringify({uri: projectUri(project).replace(/(mongodb(?:\+srv)?:\/\/)[^/@]*@/, "$1"), databaseName: project.connection?.databaseName, collectionName: project.connection?.collectionName || "blogs", adapter: project.publisher.adapter})).digest("hex");
+  const storage=project.connection?.mediaStorage==="s3"?savedProjectStorage(project):undefined;
+  return createHash("sha256").update(JSON.stringify({uri: projectUri(project).replace(/(mongodb(?:\+srv)?:\/\/)[^/@]*@/, "$1"), databaseName: project.connection?.databaseName, collectionName: project.connection?.collectionName || "blogs", adapter: project.publisher.adapter,storageDestination:storage?[storage.endpoint,storage.bucket,storage.region,storage.keyPrefix,storage.mode,storage.publicBase]:undefined})).digest("hex");
 }
 export async function uploadMedia(project: ProjectProfile, job: GenerationJob, database?: Db): Promise<BlogDocument["media"]> {
   const images = job.images.filter(image => image.mimeType !== "image/svg+xml");
@@ -23,26 +25,7 @@ export async function uploadMedia(project: ProjectProfile, job: GenerationJob, d
     }
     return {featuredImage: mediaLibrary[0]?.url || "", mediaLibrary};
   }
-  const prefix = project.connection?.storageEnvPrefix ? project.connection.storageEnvPrefix + "_" : "";
-  const env = (name: string) => process.env[prefix + name];
-  const bucket = env("S3_BUCKET"), region = env("S3_REGION") || "eu-west-2";
-  const accessKeyId = env("ACCESS_KEY_ID"), secretAccessKey = env("SECRET_ACCESS_KEY");
-  if (!bucket || !accessKeyId || !secretAccessKey) throw new Error("Configure the project's S3 credentials before publishing generated images");
-  const client = new S3Client({region, credentials: {accessKeyId, secretAccessKey}, requestHandler: {requestTimeout: 20000, connectionTimeout: 5000}});
-  try {
-    const mediaLibrary: BlogDocument["media"]["mediaLibrary"] = [];
-    for (const image of images) {
-      const extension = image.mimeType.split("/")[1];
-      const s3Key = `blog-images/generator/${project.id}/${job.id}/${image.id}.${extension}`;
-      const bytes = Buffer.from(image.data, "base64");
-      await client.send(new PutObjectCommand({Bucket: bucket, Key: s3Key, Body: bytes, ContentType: image.mimeType, CacheControl: "public, max-age=31536000, immutable"}));
-      mediaLibrary.push({id: image.id, type: "image", url: `https://${bucket}.s3.${region}.amazonaws.com/${s3Key}`, s3Key, alt: image.alt, caption: image.caption || "", filename: image.filename, size: bytes.length});
-    }
-    return {featuredImage: mediaLibrary[0]?.url || "", mediaLibrary};
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("Configure")) throw error;
-    throw new Error("Image upload failed. Check this project's S3 settings and bucket permissions.");
-  } finally {client.destroy();}
+  return uploadObjectMedia(project,job,database);
 }
 export function assertApprovedForDelivery(project: ProjectProfile, job: GenerationJob) {
   if (process.env.ENABLE_PUBLICATION_RUNNER !== "true") throw new Error("Publishing is globally disabled. Enable publication delivery before approving articles.");

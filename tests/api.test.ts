@@ -18,7 +18,7 @@ test("authenticated dashboard workflow stores, previews and edits drafts without
   const articleRoutes = await import("../app/api/jobs/[id]/route");
   const decisionRoutes = await import("../app/api/jobs/[id]/decision/route");
   const dashboardRoutes = await import("../app/api/dashboard/route");
-  const {readStore} = await import("../lib/store");
+  const {readStore,updateStore} = await import("../lib/store");
   function request(url: string, method = "GET", body?: unknown, authenticated = true) {
     return new NextRequest(`http://localhost${url}`, {method, headers: {"content-type":"application/json", ...(authenticated ? {authorization:"Bearer api-test-key"} : {})}, ...(body ? {body:JSON.stringify(body)} : {})});
   }
@@ -35,12 +35,30 @@ test("authenticated dashboard workflow stores, previews and edits drafts without
     const generated = await jobRoutes.POST(request("/api/jobs","POST",{projectId:project.id,topic:"A useful test article",generateDraft:true,useOpenAI:false,desiredPublicationDate:"2030-01-02",publicationTime:"10:30"}));
     assert.equal(generated.status,201);
     const result = await generated.json();
-    const job = result.job;
+    assert.equal(result.job.generationQueued,true);
+    const overlapping = await jobRoutes.POST(request("/api/jobs","POST",{projectId:project.id,topic:"Overlapping paid draft",generateDraft:true,useOpenAI:true}));
+    assert.equal(overlapping.status,400);
+    assert.equal((await readStore()).jobs.length,1);
+    const {runDraftQueue}=await import("../lib/telegram-drafts");
+    await runDraftQueue();
+    const job = (await readStore()).jobs[0];
     assert.equal(job.stages.review.status,"pending");
     assert.equal(job.publication.status,"unapproved");
-    assert.ok(job.blog.content.compiledHtml);
-    assert.match(result.previewUrl,/^\/preview\//);
+    assert.ok(job.blog?.content.compiledHtml);
+    const completeResponse=await articleRoutes.GET(request(`/api/jobs/${job.id}`),{params:Promise.resolve({id:job.id})});
+    assert.match((await completeResponse.json()).previewUrl,/^\/preview\//);
     const params = {params:Promise.resolve({id:job.id})};
+    const retryRoutes=await import("../app/api/jobs/[id]/retry/route");
+    await updateStore(data=>{data.jobs[0].outcome="failed";data.jobs[0].error="Interrupted after image checkpoint";});
+    assert.equal((await retryRoutes.POST(request(`/api/jobs/${job.id}/retry`,"POST",{},false),params)).status,401);
+    const retry=await retryRoutes.POST(request(`/api/jobs/${job.id}/retry`,"POST",{}),params);
+    assert.equal(retry.status,200);assert.equal((await retry.json()).job.generationQueued,true);
+    const forbidden=async():Promise<never>=>{throw new Error("Completed text and images must not regenerate");};
+    await runDraftQueue({providerFor:()=>({name:"no-additional-paid-calls",generateContent:forbidden,generateImage:forbidden})});
+    const resumed=(await readStore()).jobs[0];
+    assert.equal(resumed.outcome,"review_required");assert.equal(resumed.articleHtml,job.articleHtml);
+    assert.deepEqual(resumed.images.map(image=>image.id),job.images.map(image=>image.id));
+
     const invalidDate = await articleRoutes.PATCH(request(`/api/jobs/${job.id}`,"PATCH",{desiredPublicationDate:"2030-02-31"}),params);
     assert.equal(invalidDate.status,400);
     assert.equal((await readStore()).jobs[0].publication.requestedDate,"2030-01-02");

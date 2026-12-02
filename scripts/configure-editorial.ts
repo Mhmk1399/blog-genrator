@@ -4,7 +4,7 @@ async function main(){
   const {updateStore}=await import("../lib/store");
   const {configureProject}=await import("../lib/projects");
   const result=await updateStore(data=>{
-    const index=data.projects.findIndex(project=>project.connection?.uriEnv==="CHEETAH_NOVA_MONGODB_URI");
+    const index=data.projects.findIndex(project=>project.name==="CheetahNova");
     if(index<0)throw new Error("Connect CheetahNova first");
     const project=data.projects[index],origin=new URL(project.siteUrl).origin;
     const pillars=[

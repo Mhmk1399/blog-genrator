@@ -14,7 +14,8 @@
     "verify:mongo": "tsx scripts/verify-mongo.ts",
     "setup:cheetahnova": "tsx scripts/setup-cheetahnova.ts",
     "setup:editorial": "tsx scripts/configure-editorial.ts",
-    "analyze:site": "tsx scripts/analyze-project-site.ts"
+    "analyze:site": "tsx scripts/analyze-project-site.ts",
+    "migrate:connections": "tsx scripts/migrate-project-connections.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1182.0",

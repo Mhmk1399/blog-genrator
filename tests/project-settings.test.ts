@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {configureProject} from "../lib/projects";
+import {projectUri,publicProject} from "../lib/connections";
+import {projectObjectStorage,testProjectStorage} from "../lib/object-storage";
+import {migrateProjectConfiguration} from "../lib/project-config-migration";
+import {destinationFingerprint} from "../lib/destination";
+import {newJob} from "../lib/engine";
+import {createHash} from "node:crypto";
+import type {S3Client} from "@aws-sdk/client-s3";
+process.env.PROJECT_CONNECTION_SECRET="settings-test-service-encryption-key";
+const storage={bucket:"example-bucket",endpoint:"https://storage.example.test",region:"us-east-1",accessKeyId:"private-access-key",secretAccessKey:"private-secret-key",keyPrefix:"music",mode:"proxy",forcePathStyle:false};
+test("project database and bucket credentials are encrypted, isolated and redacted from responses",()=>{
+ const a=configureProject({name:"A",brand:"A",siteUrl:"https://a.example",databaseUri:"mongodb://user:database-secret@localhost/a",mediaStorage:"s3",storage});
+ const b=configureProject({name:"B",brand:"B",siteUrl:"https://b.example",databaseUri:"mongodb://localhost/b",storage:{...storage,bucket:"different-bucket",secretAccessKey:"second-secret"}});
+ assert.match(projectUri(a),/database-secret/);assert.equal(projectObjectStorage(b).secretAccessKey,"second-secret");
+ assert.doesNotMatch(JSON.stringify(a),/private-access-key|private-secret-key|database-secret/);
+ const visible=publicProject(a);assert.equal(visible.connectionConfigured,true);assert.equal(visible.storageConfigured,true);assert.equal(visible.storage?.bucket,"example-bucket");assert.equal(visible.storage?.secretKeyConfigured,true);
+ assert.doesNotMatch(JSON.stringify(visible),/uriEncrypted|storageEncrypted|private-access-key|private-secret-key|database-secret/);
+ const changed=configureProject({storage:{...visible.storage,accessKeyId:"",secretAccessKey:"",bucket:"renamed-bucket"},databaseUri:""},a);
+ assert.equal(projectObjectStorage(changed).secretAccessKey,"private-secret-key");assert.equal(projectUri(changed),projectUri(a));assert.equal(projectObjectStorage(a).bucket,"example-bucket");
+ assert.notEqual(destinationFingerprint(a),destinationFingerprint(changed));
+ const rotated=configureProject({storage:{secretAccessKey:"rotated-secret"}},a);assert.equal(destinationFingerprint(a),destinationFingerprint(rotated));
+ assert.throws(()=>configureProject({name:"Old",brand:"Old",siteUrl:"https://old.example",uriEnv:"OTHER_DB"}),/directly in the dashboard/);
+});
+test("bucket test uses saved credentials and performs no upload",async()=>{
+ const project=configureProject({name:"A",brand:"A",siteUrl:"https://a.example",storage});
+ let commandName="";
+ const result=await testProjectStorage(project,()=>({async send(command:{constructor:{name:string}}){commandName=command.constructor.name;return {};},destroy(){}} as unknown as S3Client));
+ assert.equal(result.ok,true);assert.equal(commandName,"HeadBucketCommand");assert.doesNotMatch(JSON.stringify(result),/private-secret-key/);
+});
+test("migration moves legacy database, storage and callers out of environment references without losing approval binding",()=>{
+ const project=configureProject({name:"Existing",brand:"Existing",siteUrl:"https://example.com",mediaStorage:"s3"});
+ project.connection={uriEnv:"OLD_SITE_DB",storageEnvPrefix:"OLD_SITE",mediaStorage:"s3"};
+ const job=newJob(project,"Existing article","");
+ const uri="mongodb://user:db-password@localhost/site";
+ job.publication.destinationFingerprint=createHash("sha256").update(JSON.stringify({uri:"mongodb://localhost/site",databaseName:undefined,collectionName:"blogs",adapter:project.publisher.adapter})).digest("hex");
+ const data={projects:[project],jobs:[job]};
+ const migration=migrateProjectConfiguration(data,{OLD_SITE_DB:uri,OLD_SITE_S3_BUCKET:"bucket",OLD_SITE_ACCESS_KEY_ID:"access",OLD_SITE_SECRET_ACCESS_KEY:"secret",BLOG_GENERATOR_CALLERS_JSON:JSON.stringify({existing:{secret:"caller-token",projectIds:[project.id]}})});
+ assert.equal(project.connection.uriEnv,undefined);assert.equal(project.connection.storageEnvPrefix,undefined);assert.equal(projectUri(project),uri);assert.equal(projectObjectStorage(project).bucket,"bucket");
+ assert.equal(job.publication.destinationFingerprint,destinationFingerprint(project));
+ assert.equal(migration.callers.length,1);assert.notEqual(migration.callers[0].secretHash,"caller-token");assert.ok(migration.removeKeys.includes("OLD_SITE_DB"));assert.ok(migration.removeKeys.includes("OLD_SITE_SECRET_ACCESS_KEY"));
+ const again=migrateProjectConfiguration(data,{});assert.equal(again.databases,0);assert.equal(again.buckets,0);
+});

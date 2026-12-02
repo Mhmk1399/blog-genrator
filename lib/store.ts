@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { centralDatabase, usesMongo } from "./mongo";
-import type { StoreData } from "./types";
+import type { GenerationJob, StoreData } from "./types";
 const STORE_DIR = process.env.BLOG_DATA_DIR || path.join(process.cwd(), ".data");
 const STORE_PATH = path.join(STORE_DIR, "blog-generator.json");
 const EMPTY: StoreData = {projects: [], jobs: []};
@@ -11,7 +11,7 @@ async function readFileStore(): Promise<StoreData> {
   try { return JSON.parse(await readFile(STORE_PATH, "utf8")) as StoreData; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(EMPTY); throw error; }
 }
-export async function readStore(): Promise<StoreData> {
+export async function readStore(options:{hydrateImages?:boolean}={}): Promise<StoreData> {
   if (!usesMongo()) return readFileStore();
   const db = await centralDatabase();
   const [projects, jobs, state] = await Promise.all([
@@ -21,7 +21,7 @@ export async function readStore(): Promise<StoreData> {
   ]);
   const result = {projects, jobs, meta: state?.meta} as unknown as StoreData;
   const ids = result.jobs.flatMap(job => job.images.filter(image => image.assetId && !image.data).map(image => image.assetId!));
-  if (ids.length) {
+  if (ids.length && options.hydrateImages!==false) {
     const assets = await db.collection<{_id: string; data: string}>("assets").find({_id: {$in: ids}}).toArray();
     const map = new Map(assets.map(asset => [asset._id, asset.data]));
     for (const job of result.jobs) for (const image of job.images) if (image.assetId && !image.data) {
@@ -32,7 +32,21 @@ export async function readStore(): Promise<StoreData> {
   }
   return result;
 }
-export function updateStore<T>(mutate: (data: StoreData) => T | Promise<T>): Promise<T> {
+export async function hydrateJobImages(job: GenerationJob) {
+  const ids = job.images.filter(image => image.assetId && !image.data).map(image => image.assetId!);
+  if (!ids.length || !usesMongo()) return job;
+  const db = await centralDatabase();
+  const assets = await db.collection<{_id: string; data: string}>("assets").find({_id: {$in: ids}}).toArray();
+  const data = new Map(assets.map(asset => [asset._id, asset.data]));
+  for (const image of job.images) if (image.assetId && !image.data) {
+    const payload = data.get(image.assetId);
+    if (!payload) throw new Error("An article image is missing from the archive");
+    image.data = payload;
+  }
+  return job;
+}
+
+export function updateStore<T>(mutate: (data: StoreData) => T | Promise<T>, options:{hydrateImages?:boolean}={}): Promise<T> {
   const operation = queue.then(async () => {
     if (!usesMongo()) {
       const data = await readFileStore();
@@ -58,7 +72,7 @@ export function updateStore<T>(mutate: (data: StoreData) => T | Promise<T>): Pro
     let leaseLost = false;
     const heartbeat = setInterval(() => { void locks.updateOne({_id: "store", owner}, {$set: {expires: new Date(Date.now() + 120_000)}}).then(result => {if (!result.matchedCount) leaseLost = true;}).catch(() => {leaseLost = true;}); }, 20_000);
     try {
-      const data = await readStore();
+      const data = await readStore(options);
       const beforeMeta = structuredClone(data.meta || {});
       const originalIds = {projects: data.projects.map(item => item.id), jobs: data.jobs.map(item => item.id)};
       const before = new Map([...data.projects, ...data.jobs].map(item => [item.id, JSON.stringify(item)]));

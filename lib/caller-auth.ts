@@ -1,4 +1,6 @@
-import { timingSafeEqual } from "node:crypto";
+import {usesMongo,centralDatabase} from "./mongo";
+import {readStore,updateStore} from "./store";
+import { createHash,timingSafeEqual } from "node:crypto";
 
 export interface DirectCaller {
   id: string;
@@ -26,4 +28,17 @@ export function authorizeDirectCaller(callerId: string, token: string, rawRegist
   } catch {
     return null;
   }
+}
+
+export function hashCallerSecret(secret:string){return createHash("sha256").update(secret).digest("hex");}
+export async function saveDirectCaller(id:string,secretHash:string,projectIds:string[]){
+ const record={id,secretHash,projectIds:[...new Set(projectIds)],enabled:true};
+ if(usesMongo()){const db=await centralDatabase();await db.collection("direct_callers").updateOne({id},{$set:record},{upsert:true});}
+ else await updateStore(data=>{data.directCallers=[...(data.directCallers||[]).filter(item=>item.id!==id),record];},{hydrateImages:false});
+}
+export async function authorizeStoredDirectCaller(id:string,token:string):Promise<DirectCaller|null>{
+ if(!/^[a-z0-9][a-z0-9-]{1,63}$/.test(id)||!token||token.length>4000)return null;
+ const record=usesMongo()?await (await centralDatabase()).collection("direct_callers").findOne({id,enabled:true}):(await readStore({hydrateImages:false})).directCallers?.find(item=>item.id===id&&item.enabled);
+ if(!record||typeof record.secretHash!=="string"||!equal(hashCallerSecret(token),record.secretHash)||!Array.isArray(record.projectIds))return null;
+ return {id,projectIds:record.projectIds.filter((value:unknown):value is string=>typeof value==="string")};
 }

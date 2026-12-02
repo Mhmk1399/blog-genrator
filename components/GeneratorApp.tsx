@@ -61,7 +61,11 @@ export default function GeneratorApp() {
         if (window.location.hash.startsWith("#open=")) {
           const code = window.location.hash.slice(6);
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
-          await api("/api/local-session", { method: "POST", body: JSON.stringify({ code }), signal: AbortSignal.timeout(10000) });
+          try{await api("/api/local-session", { method: "POST", body: JSON.stringify({ code }), signal: AbortSignal.timeout(10000) });}
+          catch{await api("/api/local-session",{method:"POST",body:JSON.stringify({local:true}),signal:AbortSignal.timeout(10000)});}
+        }else if(["localhost","127.0.0.1","[::1]"].includes(window.location.hostname)){
+          // The loopback-only launcher can establish a browser session without exposing an admin key.
+          await api("/api/local-session",{method:"POST",body:JSON.stringify({local:true}),signal:AbortSignal.timeout(10000)}).catch(()=>undefined);
         }
         await load();
       } catch (error) {

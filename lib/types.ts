@@ -25,12 +25,13 @@ export interface KeywordReport {
   secondary: Array<{keyword: string; count: number; density: number}>;
   internalLinks: Array<{url: string; anchor: string; pillarId?: string}>; missingPillars: string[]; warnings: string[];
 }
+export interface ObjectStorageSettings {bucket:string;region:string;endpoint?:string;keyPrefix:string;mode:"proxy"|"public";publicBase?:string;accessKeyId:string;secretAccessKey:string;forcePathStyle:boolean}
 export interface ProjectProfile {
   id: string; name: string; siteUrl: string; brand: string; audience: string; language: string;
   approvedFacts: string[]; systemPrompt: string; articlePrompt: string; imageStyle: string;
   textModel: string; imageModel: string;
   publisher: { adapter: "mock" | "successvan-mongodb"; enabled: boolean; destination: string };
-  connection?: { uriEncrypted?: string; uriEnv?: string; databaseName?: string; collectionName?: string; storageEnvPrefix?: string; mediaStorage?: "s3" | "mongodb" };
+  connection?: { uriEncrypted?: string; storageEncrypted?:string; localResearchAllowed?:boolean; uriEnv?: string; databaseName?: string; collectionName?: string; storageEnvPrefix?: string; mediaStorage?: "s3" | "mongodb" };
   telegramEnabled: boolean; publicationTimezone: string; publicationTime: string;
   editorial?: EditorialSettings; generationCycle?: GenerationCycle;
   siteIntelligence?:SiteIntelligence; siteKnowledge?:SiteKnowledge;
@@ -63,7 +64,7 @@ export interface GenerationJob {
   seo: {title: string; description: string; slug: string}; images: GeneratedImage[]; score: EditorialScore | null;
   blog?: BlogDocument; reviewNonce?: string; editorial?: ArticleBrief; keywordReport?: KeywordReport; cycleSlot?: string;
   sitePlan?:ArticlePlan; siteSnapshotAt?:string; contentSources?:SitePage[];
-  automaticTopic?:boolean;
+  automaticTopic?:boolean; telegramQueued?:boolean; generationQueued?:boolean;
   siteContext?:{summary:string;audience:string;tone:string};
   telegram: {status: "not-requested" | "unconfigured" | "sent" | "failed"; detail?: string};
   publication: {
@@ -77,5 +78,6 @@ export interface GenerationJob {
 }
 export interface StoreData {
   projects: ProjectProfile[]; jobs: GenerationJob[];
-  meta?: {telegramOffset?: number; workerHeartbeat?: string; workerError?: string};
+  directCallers?:Array<{id:string;secretHash:string;projectIds:string[];enabled:boolean}>;
+  meta?: {telegramDraftSessions?:Record<string,{projectId:string;expiresAt:number}>; telegramOffset?: number; workerHeartbeat?: string; workerError?: string};
 }

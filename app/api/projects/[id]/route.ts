@@ -11,7 +11,7 @@ export async function PATCH(req: NextRequest, {params}: {params: Promise<{id: st
       const index = data.projects.findIndex(item => item.id === id);
       if (index < 0) throw new Error("Project not found");
       return data.projects[index] = configureProject(body, data.projects[index]);
-    });
+    },{hydrateImages:false});
     return NextResponse.json({project: publicProject(project)});
   } catch (error) {return NextResponse.json({error: error instanceof Error ? error.message : "Unable to save project"}, {status: 400});}
 }

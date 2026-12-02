@@ -18,20 +18,23 @@ export function sameSiteOrigin(value:string,origin:string){
 export function normalizeSiteUrl(value:string,origin:string){
   try{
     const url=new URL(value,origin);
-    if(!sameSiteOrigin(url.href,origin)||url.username||url.password||!["https:","http:"].includes(url.protocol)||url.search||url.port&&!["80","443"].includes(url.port))return null;
+    if(!sameSiteOrigin(url.href,origin)||url.username||url.password||!["https:","http:"].includes(url.protocol)||url.search||url.port&&!["80","443"].includes(url.port)&&!isLoopbackOrigin(origin))return null;
     url.hash="";url.host=new URL(origin).host;
     const path=decodeURIComponent(url.pathname);
-    if(/(?:^|\/)(?:api|auth|login|logout|admin|dashboard|crm|my-tickets|preview|search|cart|checkout)(?:\/|$)|\.(?:png|jpe?g|webp|svg|gif|pdf|zip|xml|json|js|css|woff2?)$/i.test(path))return null;
+    if(/(?:^|\/)(?:api|auth|login|logout|signup|register|admin|dashboard|studio|account|crm|my-tickets|preview|search|cart|checkout)(?:\/|$)|\.(?:png|jpe?g|webp|svg|gif|pdf|zip|xml|json|js|css|woff2?)$/i.test(path))return null;
     return url.href;
   }catch{return null;}
 }
 export interface PageResponse {url:string;status:number;type:string;text:string;robots?:string}
-export async function fetchPublicPage(value:string,origin:string,redirects=0):Promise<PageResponse>{
+export function isLoopbackOrigin(value:string){try{const u=new URL(value);return u.protocol==="http:"&&["localhost","127.0.0.1","[::1]"].includes(u.hostname)&&!u.username&&!u.password;}catch{return false;}}
+export async function fetchPublicPage(value:string,origin:string,redirects=0,localOrigin?:string):Promise<PageResponse>{
   const url=new URL(value);
-  if(!sameSiteOrigin(url.href,origin)||url.username||url.password||!["https:","http:"].includes(url.protocol)||url.port&&!["80","443"].includes(url.port))throw new Error("Site scan refused a URL outside the public project origin");
+  const local=localOrigin===origin&&url.origin===origin&&isLoopbackOrigin(origin);
+  if(local&&(url.search||/(?:^|\/)(?:api|admin|auth|login|logout|signup|register|studio|dashboard|account|cart|checkout)(?:\/|$)/i.test(decodeURIComponent(url.pathname))))throw new Error("Local research reads public pages only");
+  if(!sameSiteOrigin(url.href,origin)||url.username||url.password||!["https:","http:"].includes(url.protocol)||url.port&&!["80","443"].includes(url.port)&&!local)throw new Error("Site scan refused a URL outside the public project origin");
   const hostname=url.hostname.replace(/^\[|\]$/g,"");
-  const addresses=isIP(hostname)?[{address:hostname,family:isIP(hostname)}]:await lookup(hostname,{all:true});
-  if(!addresses.length||addresses.some(item=>!publicAddress(item.address)))throw new Error("Site scan requires a public internet address");
+  const addresses=local?[{address:hostname==="::1"?"::1":"127.0.0.1",family:hostname==="::1"?6:4}]:isIP(hostname)?[{address:hostname,family:isIP(hostname)}]:await lookup(hostname,{all:true});
+  if(!addresses.length||(!local&&addresses.some(item=>!publicAddress(item.address))))throw new Error("Site scan requires a public internet address or an explicitly configured local project");
   const selected=addresses[0];
   return new Promise<PageResponse>((resolve,reject)=>{
     const req=(url.protocol==="https:"?httpsRequest:httpRequest)(url,{
@@ -46,7 +49,7 @@ export async function fetchPublicPage(value:string,origin:string,redirects=0):Pr
       if(status>=300&&status<400&&res.headers.location){
         res.resume();
         if(redirects>=4){reject(new Error("Too many site redirects"));return;}
-        fetchPublicPage(new URL(res.headers.location,url).href,origin,redirects+1).then(resolve,reject);return;
+        fetchPublicPage(new URL(res.headers.location,url).href,origin,redirects+1,localOrigin).then(resolve,reject);return;
       }
       const chunks:Buffer[]=[];let size=0;
       res.on("data",(chunk:Buffer)=>{size+=chunk.length;if(size>2_000_000){res.destroy(new Error("Page exceeded scan size limit"));return;}chunks.push(chunk);});
@@ -90,7 +93,12 @@ export function extractSitePage(response:PageResponse,origin:string):SitePage|nu
   const text=content.text().replace(/\s+/g," ").trim();
   return {url:normalizeSiteUrl(response.url,origin)||response.url,canonical:canonical.href,title,description,kind,headings:content.find("h1,h2,h3").toArray().map(element=>$(element).text().trim().slice(0,240)).slice(0,30),text:text.slice(0,9000),wordCount:text.split(/\s+/).filter(Boolean).length,links:[...new Set(links)].slice(0,120)};
 }
-export async function crawlSite(project:ProjectProfile,fetcher:PageFetcher=fetchPublicPage){
+export function projectPageFetcher(project:ProjectProfile):PageFetcher{
+  const origin=new URL(project.siteUrl).origin;
+  const localOrigin=project.connection?.localResearchAllowed&&process.env.NODE_ENV!=="production"&&isLoopbackOrigin(process.env.BLOG_LOCAL_ORIGIN||"")&&isLoopbackOrigin(origin)?origin:undefined;
+  return (value,siteOrigin,redirects=0)=>fetchPublicPage(value,siteOrigin,redirects,localOrigin);
+}
+export async function crawlSite(project:ProjectProfile,fetcher:PageFetcher=projectPageFetcher(project)){
   const origin=new URL(project.siteUrl).origin,maxPages=project.siteIntelligence?.maxPages||40;
   const pages:SitePage[]=[],warnings:string[]=[],seen=new Set<string>(),queue:string[]=[],maps:string[]=[origin+"/sitemap.xml"];
   const robots=await fetcher(origin+"/robots.txt",origin);

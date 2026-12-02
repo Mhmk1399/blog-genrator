@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { NextRequest } from "next/server";
 
 export const sessionCookie = "blog-local-session";
+export const localLockCookie = "blog-local-locked";
 export const sessionMaxAge = 8 * 60 * 60;
 
 function equal(left: string, right: string) {
@@ -29,8 +30,20 @@ export function exchangeLocalCode(req: NextRequest, code: unknown) {
   } catch {
     return null;
   }
-  const expires = String(Date.now() + sessionMaxAge * 1000);
-  return expires + "." + sign(expires);
+  return issueLocalSession();
+}
+
+function issueLocalSession(){const expires=String(Date.now()+sessionMaxAge*1000);return expires+"."+sign(expires);}
+
+export function bootstrapLocalSession(req:NextRequest){
+  if(process.env.BLOG_LOCAL_AUTO_LOGIN!=="true"||process.env.NODE_ENV==="production"||!localRequest(req)||req.method!=="POST"||req.headers.get("origin")!==process.env.BLOG_LOCAL_ORIGIN||req.headers.get("sec-fetch-site")!=="same-origin"||req.cookies.get(localLockCookie)?.value)return null;
+  const origin=new URL(process.env.BLOG_LOCAL_ORIGIN!);
+  if(!["localhost","127.0.0.1","[::1]"].includes(origin.hostname))return null;
+  return issueLocalSession();
+}
+
+export function localCookieSecure(){
+  try{const u=new URL(process.env.BLOG_LOCAL_ORIGIN||"");return !(u.protocol==="http:"&&["localhost","127.0.0.1","[::1]"].includes(u.hostname));}catch{return true;}
 }
 
 function sign(expires: string) {

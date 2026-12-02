@@ -1,6 +1,8 @@
 import { loadEnvConfig } from "@next/env";
 loadEnvConfig(process.cwd());
 async function main() {
+  const {runDraftQueue} = await import("../lib/telegram-drafts");
+  const {telegramCall, registerTelegramCommands} = await import("../lib/telegram-actions");
   const {pollTelegram} = await import("../lib/telegram-actions");
   const {runGenerationCycles, recoverStaleGenerations} = await import("../lib/generation-cycles");
   const {runDuePublications} = await import("../lib/decisions");
@@ -19,13 +21,14 @@ async function main() {
   }
   process.on("SIGINT", () => {stopped = true;});
   process.on("SIGTERM", () => {stopped = true;});
+  await registerTelegramCommands().catch(() => {console.error("Telegram command menu could not be updated; commands remain available by typing them.");});
   await heartbeat();
   const heartbeatTimer = setInterval(() => {void heartbeat();}, 10_000);
   console.log("Draft Studio worker started. Monitoring approvals and approved schedules.");
   try {
     while (!stopped) {
       if (Date.now() - lastRecoveryCheck > 60_000) {await recoverStaleGenerations(); lastRecoveryCheck = Date.now();}
-      if (!generationTask) generationTask = runGenerationCycles().then(() => {generationError = "";}).catch(() => {generationError = "Automatic drafting could not check its queue. Check the central archive and integration settings.";}).finally(() => {generationTask = undefined;});
+      if (!generationTask) generationTask = runDraftQueue({notify: text => telegramCall("sendMessage", {chat_id: process.env.TELEGRAM_CHAT_ID, text})}).then(() => runGenerationCycles()).then(() => {generationError = "";}).catch(() => {generationError = "Automatic drafting could not check its queue. Check the central archive and integration settings.";}).finally(() => {generationTask = undefined;});
       const [telegram, publication] = await Promise.allSettled([pollTelegram(), runDuePublications()]);
       workerError = telegram.status === "rejected" ? "Telegram polling failed. Check bot credentials and ensure only one poller is running." : publication.status === "rejected" ? "Publication worker failed. Check the central and destination connections." : generationError;
       await heartbeat();

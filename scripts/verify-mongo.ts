@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { loadEnvConfig } from "@next/env";
 loadEnvConfig(process.cwd());
 async function main() {
-  if (!process.env.MONGODB_URI || !process.env.SUCCESS_VAN_MONGODB_URI) throw new Error("Configure both database connections before running this verification");
+  if (!process.env.MONGODB_URI) throw new Error("Configure the central archive before running this isolated verification");
   const suffix = Date.now().toString(36);
   const centralName = `draftstudio_verify_c_${suffix}`;
   const targetName = `draftstudio_verify_t_${suffix}`;
@@ -17,9 +17,9 @@ async function main() {
   const {approvePublication} = await import("../lib/publication-approval");
   const {destinationFingerprint, deliverToDestination} = await import("../lib/destination");
   const centralClient = await mongoClient(process.env.MONGODB_URI!);
-  const targetClient = await mongoClient(process.env.SUCCESS_VAN_MONGODB_URI!);
+  const targetClient = await mongoClient(process.env.MONGODB_URI!);
   try {
-    const project = configureProject({name:"Integration test",brand:"Test",siteUrl:"https://example.com",textModel:"local-editorial-v1",imageModel:"local-svg-v1",uriEnv:"SUCCESS_VAN_MONGODB_URI",databaseName:targetName,publisher:{adapter:"successvan-mongodb",enabled:true,destination:"Isolated test"},publicationTimezone:"UTC"});
+    const project = configureProject({name:"Integration test",brand:"Test",siteUrl:"https://example.com",textModel:"local-editorial-v1",imageModel:"local-svg-v1",databaseUri:process.env.MONGODB_URI,databaseName:targetName,publisher:{adapter:"successvan-mongodb",enabled:true,destination:"Isolated test"},publicationTimezone:"UTC"});
     const job = newJob(project,"Integration verification", "2035-01-02");
     for (const stage of ["outline","content","image","review"] as const) await advanceJob(job,project,stage,"approve");
     approvePublication(job,project,new Date("2034-01-01"));

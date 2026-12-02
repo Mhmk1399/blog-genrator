@@ -3,9 +3,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
 import { newJob } from "@/lib/engine";
 import { readStore, updateStore } from "@/lib/store";
-import { completeDraft } from "@/lib/generation-runner";
-import { generationProvider } from "@/lib/providers";
-import { sendTelegramReport } from "@/lib/telegram";
 import { previewUrl, validateDate } from "@/lib/decisions";
 import { jobSummary } from "@/lib/dashboard";
 export async function GET(req: NextRequest) {
@@ -17,9 +14,10 @@ export async function POST(req: NextRequest) {
   let jobId = "";
   try {
     const body = await req.json();
-    const {job, project} = await updateStore(data => {
+    const {job} = await updateStore(data => {
       const project = data.projects.find(item => item.id === body.projectId);
       if (!project) throw new Error("Project not found");
+      if (body.generateDraft === true && data.jobs.some(job => job.projectId === project.id && (job.outcome === "generating" || job.generationQueued || job.telegramQueued))) throw new Error("This project already has a queued or running draft. Wait for it to finish.");
       const automaticTopic=body.automaticTopic===true;
       if(automaticTopic&&(!project.siteIntelligence?.enabled||body.useOpenAI===false))throw new Error("Enable site intelligence and OpenAI to select a topic automatically");
       const topic = automaticTopic?"AI-selected article for "+project.brand:String(body.topic || "").trim();
@@ -35,20 +33,11 @@ export async function POST(req: NextRequest) {
       if (typeof body.useOpenAI === "boolean") created.useOpenAI = body.useOpenAI;
       if (body.imagePrompt !== undefined && (typeof body.imagePrompt !== "string" || body.imagePrompt.length > 1500)) throw new Error("Image prompt must be at most 1500 characters");
       if (body.imagePrompt?.trim()) created.imagePrompt = body.imagePrompt.trim();
-      if (body.generateDraft === true) created.outcome = "generating";
+      if (body.generateDraft === true) {created.outcome = "generating"; created.generationQueued = true;}
       data.jobs.push(created);
-      return {job: structuredClone(created), project};
-    });
+      return {job: structuredClone(created)};
+    }, {hydrateImages:false});
     jobId = job.id;
-    if (body.generateDraft === true) {
-      const provider = generationProvider(project, job.useOpenAI);
-      await completeDraft(job,project,provider,async current => {
-        await updateStore(data => {const index=data.jobs.findIndex(item=>item.id===current.id); if(index>=0)data.jobs[index]=structuredClone(current);});
-      });
-      // A report failure never discards the generated article.
-      try {job.telegram = await sendTelegramReport(project, job);} catch {job.telegram = {status: "failed", detail: "Telegram could not prepare the review report."};}
-      await updateStore(data => {const saved = data.jobs.find(item => item.id === job.id); if (saved && saved.reviewNonce === job.reviewNonce) saved.telegram = job.telegram;});
-    }
     return NextResponse.json({job, previewUrl: previewUrl(job)}, {status: 201, headers: {"Cache-Control": "no-store"}});
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to generate article";
