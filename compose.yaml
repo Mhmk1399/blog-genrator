@@ -1,0 +1,18 @@
+services:
+  web:
+    build: .
+    env_file: .env
+    environment:
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+  worker:
+    build: .
+    env_file: .env
+    environment:
+      NODE_ENV: production
+    command: ["npm", "run", "worker"]
+    restart: unless-stopped
+    depends_on:
+      - web

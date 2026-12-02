@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import { loadEnvConfig } from "@next/env";
+loadEnvConfig(process.cwd());
+async function main() {
+  if (!process.env.MONGODB_URI || !process.env.SUCCESS_VAN_MONGODB_URI) throw new Error("Configure both database connections before running this verification");
+  const suffix = Date.now().toString(36);
+  const centralName = `draftstudio_verify_c_${suffix}`;
+  const targetName = `draftstudio_verify_t_${suffix}`;
+  process.env.BLOG_GENERATOR_DB_NAME = centralName;
+  process.env.BLOG_STORAGE = "mongodb";
+  process.env.ENABLE_PUBLICATION_RUNNER = "true";
+  const {mongoClient} = await import("../lib/mongo");
+  const {readStore, updateStore, updateMetadata, readMetadata} = await import("../lib/store");
+  const {configureProject} = await import("../lib/projects");
+  const {newJob} = await import("../lib/engine");
+  const {advanceJob} = await import("../lib/workflow");
+  const {approvePublication} = await import("../lib/publication-approval");
+  const {destinationFingerprint, deliverToDestination} = await import("../lib/destination");
+  const centralClient = await mongoClient(process.env.MONGODB_URI!);
+  const targetClient = await mongoClient(process.env.SUCCESS_VAN_MONGODB_URI!);
+  try {
+    const project = configureProject({name:"Integration test",brand:"Test",siteUrl:"https://example.com",textModel:"local-editorial-v1",imageModel:"local-svg-v1",uriEnv:"SUCCESS_VAN_MONGODB_URI",databaseName:targetName,publisher:{adapter:"successvan-mongodb",enabled:true,destination:"Isolated test"},publicationTimezone:"UTC"});
+    const job = newJob(project,"Integration verification", "2035-01-02");
+    for (const stage of ["outline","content","image","review"] as const) await advanceJob(job,project,stage,"approve");
+    approvePublication(job,project,new Date("2034-01-01"));
+    job.publication.destinationFingerprint = destinationFingerprint(project);
+    await updateStore(data => {data.projects.push(project); data.jobs.push(job);});
+    assert.equal((await readStore()).jobs.length,1);
+    const storedJob=await centralClient.db(centralName).collection("jobs").findOne({id:job.id});
+    assert.equal(storedJob?.images[0].data,"");
+    assert.equal(storedJob?.images[0].assetId,job.images[0].id);
+    assert.equal((await readStore()).jobs[0].images[0].data,job.images[0].data);
+    assert.equal(await centralClient.db(centralName).collection("assets").countDocuments(),job.images.length);
+    await Promise.all(Array.from({length:5}, (_,index) => updateStore(data => {data.projects[0].approvedFacts.push(`Fact ${index}`);} )));
+    assert.equal((await readStore()).projects[0].approvedFacts.length,5);
+    await updateMetadata({telegramOffset:10,workerHeartbeat:"2034-01-01T00:00:00.000Z"});
+    await updateMetadata({telegramOffset:3});
+    assert.equal((await readMetadata()).telegramOffset,10);
+    await updateStore(data => {data.projects[0].audience = "Updated audience";});
+    assert.equal((await readMetadata()).workerHeartbeat,"2034-01-01T00:00:00.000Z");
+    await updateStore(async data => {await deliverToDestination(data.projects[0],data.jobs[0],new Date("2034-01-01"));});
+    assert.equal((await readStore()).jobs[0].publication.runStatus,"scheduled");
+    await updateStore(async data => {await deliverToDestination(data.projects[0],data.jobs[0],new Date("2034-01-01"));});
+    const blogs = targetClient.db(targetName).collection("blogs");
+    assert.equal(await blogs.countDocuments(),1);
+    assert.equal((await blogs.findOne())?.status,"scheduled");
+    await updateStore(async data => {await deliverToDestination(data.projects[0],data.jobs[0],new Date("2035-01-03"));});
+    assert.equal((await blogs.findOne())?.status,"published");
+    assert.equal((await readStore()).jobs[0].publication.runStatus,"published");
+    assert.equal(await blogs.countDocuments(),1);
+    await updateStore(data => {data.jobs = []; data.projects = [];});
+    assert.equal((await readStore()).jobs.length,0);
+    assert.equal(await centralClient.db(centralName).collection("jobs").countDocuments(),0);
+    assert.equal(await centralClient.db(centralName).collection("assets").countDocuments(),0);
+    assert.equal(await centralClient.db(centralName).collection("projects").countDocuments(),0);
+    console.log("PASS: live MongoDB archive persistence, queued writes, scheduled delivery, idempotent replay and due-time publication.");
+  } finally {
+    await centralClient.db(centralName).dropDatabase();
+    await targetClient.db(targetName).dropDatabase();
+    console.log("Temporary verification databases removed. Production blogs were not touched.");
+    await centralClient.close(); if (targetClient !== centralClient) await targetClient.close();
+  }
+}
+void main().then(() => process.exit(0)).catch(error => {console.error(error instanceof Error ? error.message : "Database verification failed"); process.exit(1);});
